@@ -5,6 +5,7 @@ on:
     tags: ["v*"]
   schedule:
     - cron: '0 0 * * 3'
+  workflow_dispatch:
 permissions:
   contents: read
   packages: write
@@ -44,25 +45,28 @@ jobs:
           node-version: ${{ steps.images.outputs.NODE_VERSION }}
           cache: npm
 
-      - name: Test the application and HTTP routes
+      - name: Audit refreshed dependencies and test the application
         run: |
           set -euo pipefail
           bash .github/scripts/refresh-npm.sh
-          npm ci
+          npm ci --no-audit --no-fund
+          npm audit
           npm test --if-present
           node --check server.mjs
-          PORT=5500 node server.mjs &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:5500/ -o index-response.html
-          grep -qi '<html' index-response.html
-          curl -fsS http://127.0.0.1:5500/config/config.json | jq -e 'type == "object"' >/dev/null
-          curl -fsS http://127.0.0.1:5500/api/photos | jq -e '.files | type == "array"' >/dev/null
-          for path in /server.mjs /package.json /package-lock.json /node_modules/express/package.json; do
-            status=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:5500$path")
-            test "$status" = 404
-          done
-          kill -0 "$server"
+          node scripts/smoke-test.mjs
+
+      - name: Test the refreshed favicon tool
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d)
+          trap 'rm -r -- "$fixture"' EXIT
+          mkdir "$fixture/scripts" "$fixture/favicon"
+          cp package.json "$fixture/"
+          cp scripts/generate_favicons.mjs "$fixture/scripts/"
+          cp favicon/wedding_bell.svg "$fixture/favicon/"
+          ln -s "$PWD/node_modules" "$fixture/node_modules"
+          npm --prefix "$fixture" run gen:favicons
+          test "$(find "$fixture/favicon" -type f \( -name '*.png' -o -name '*.ico' \) -size +0c | wc -l)" -eq 14
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -122,7 +126,9 @@ jobs:
           platforms: linux/amd64,linux/arm64,linux/arm/v6,linux/arm/v7
           build-args: |
             NODE_IMAGE=${{ steps.images.outputs.NODE_IMAGE }}
-            ARM_IMAGE=${{ steps.images.outputs.ARM_IMAGE }}
+            NODE_ARM64_IMAGE=${{ steps.images.outputs.NODE_ARM64_IMAGE }}
+            NODE_ARM_V6_IMAGE=${{ steps.images.outputs.NODE_ARM_V6_IMAGE }}
+            NODE_ARM_V7_IMAGE=${{ steps.images.outputs.NODE_ARM_V7_IMAGE }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
 
@@ -141,7 +147,7 @@ jobs:
           done
 
   weekly:
-    if: github.server_url != 'https://github.com' && github.event_name == 'schedule'
+    if: github.server_url != 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

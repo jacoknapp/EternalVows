@@ -1,33 +1,54 @@
 #!/usr/bin/env bash
-# Freeze the official multi-platform index and read only the amd64 version metadata.
 set -euo pipefail
+
+repository=docker.io/library/node
 manifest=$(mktemp)
 trap 'rm -f "$manifest"' EXIT
-pin() {
-  local name="$1" ref hash
-  for ref in "mirror.gcr.io/library/$name" "docker.io/library/$name"; do
-    if docker buildx imagetools inspect --raw "$ref" > "$manifest" &&
-       jq -e '.manifests | length > 0' "$manifest" >/dev/null; then
-      hash=$(sha256sum "$manifest")
-      printf '%s@sha256:%s\n' "$ref" "${hash%% *}"
-      return
+
+# Look at supported LTS lines, newest first. An LTS tag can omit older CPUs.
+schedule=$(curl --fail --silent --show-error --retry 3 --max-time 30 \
+  https://raw.githubusercontent.com/nodejs/Release/main/schedule.json)
+majors=$(jq -er --arg today "$(date -u +%F)" '
+  [to_entries[]
+  | select((.value.lts // "9999") <= $today and .value.end > $today)
+  | .key[1:] | tonumber | select(. >= 22)]
+  | sort | reverse | .[]
+' <<< "$schedule")
+
+declare -A images
+for major in $majors; do
+  docker buildx imagetools inspect --raw "$repository:$major-alpine" > "$manifest"
+  jq -e '.manifests | length > 0' "$manifest" >/dev/null
+  hash=$(sha256sum "$manifest")
+  image="$repository@sha256:${hash%% *}"
+
+  for target in amd64 arm64 arm/v6 arm/v7; do
+    [[ -z ${images[$target]:-} ]] || continue
+    child=$(jq -r --arg arch "${target%/*}" --arg target "$target" '
+      .manifests[]
+      | select(.platform.os == "linux" and .platform.architecture == $arch)
+      | select($arch == $target or .platform.variant == ($target | split("/")[1]))
+      | .digest
+    ' "$manifest")
+    [[ -n $child ]] || continue
+    [[ $child =~ ^sha256:[a-f0-9]{64}$ ]]
+    version=$(docker buildx imagetools inspect "$repository@$child" --format '{{json .Image}}' |
+      jq -er '.config.Env[] | select(startswith("NODE_VERSION=")) | split("=")[1]')
+    [[ $version =~ ^$major\.[0-9]+\.[0-9]+$ ]]
+    images[$target]=$image
+    echo "linux/$target uses Node $version ($image)" >&2
+    if [[ $target == amd64 ]]; then
+      printf 'NODE_VERSION=%s\n' "$version"
     fi
   done
-  echo "Could not resolve $name" >&2
-  return 1
-}
-version() {
-  local value amd
-  amd=$(jq -er '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest' "$manifest")
-  [[ "$amd" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
-  value=$(docker buildx imagetools inspect "${1%%:*}@$amd" --format '{{json .Image}}' |
-    jq -er --arg key "$2" '.config.Env[] | select(startswith($key+"=")) | split("=")[1]')
-  [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
-  printf '%s\n' "$value"
-}
-NODE_IMAGE=$(pin node:lts-alpine)
-printf 'NODE_IMAGE=%s\n' "$NODE_IMAGE"
-NODE_VERSION=$(version "$NODE_IMAGE" NODE_VERSION)
-printf 'NODE_VERSION=%s\n' "$NODE_VERSION"
-ARM_IMAGE=$(pin node:22-alpine)
-printf 'ARM_IMAGE=%s\n' "$ARM_IMAGE"
+  if [[ ${#images[@]} -eq 4 ]]; then
+    printf 'NODE_IMAGE=%s\n' "${images[amd64]}"
+    printf 'NODE_ARM64_IMAGE=%s\n' "${images[arm64]}"
+    printf 'NODE_ARM_V6_IMAGE=%s\n' "${images[arm/v6]}"
+    printf 'NODE_ARM_V7_IMAGE=%s\n' "${images[arm/v7]}"
+    exit 0
+  fi
+done
+
+echo "No supported Alpine Node LTS image for all four release targets" >&2
+exit 1

@@ -257,8 +257,9 @@ services:
     restart: unless-stopped
 ```
 
-## CI (GitHub Actions)
-`/.github/workflows/docker.yml` builds a multi-arch image and can push to GHCR (GitHub Container Registry). You can enable Docker Hub pushes by adding a login step and including a docker.io image reference in the metadata step.
+## Weekly container builds
+
+The container workflow rebuilds `main` and `dev` every Wednesday at 00:00 UTC. It selects the newest official Alpine Node.js LTS image available for each supported architecture and updates dependencies within their compatible version ranges. The audit, favicon generator, and HTTP smoke tests must pass before publication. Only a passing `main` build updates `latest`.
 
 ## API reference
 - `GET /api/photos` → `{ files: ["file1.jpg", "file2.png", ...] }` from `config/photos/`.
