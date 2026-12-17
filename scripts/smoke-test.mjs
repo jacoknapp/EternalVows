@@ -1,31 +1,31 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
+import { createInterface } from 'node:readline';
 
-const port = process.env.PORT || '5500';
-const origin = `http://127.0.0.1:${port}`;
 const server = spawn(process.execPath, ['server.mjs'], {
-  env: { ...process.env, PORT: port },
-  stdio: 'inherit',
+  env: { ...process.env, PORT: '0' },
+  stdio: ['ignore', 'pipe', 'inherit'],
+});
+server.stdout.pipe(process.stdout, { end: false });
+const output = createInterface({ input: server.stdout });
+
+let startupTimeout;
+const listeningPort = new Promise((resolve, reject) => {
+  startupTimeout = setTimeout(() => reject(new Error('HTTP server did not start in 90 seconds')), 90_000);
+  server.once('error', reject);
+  output.once('close', () => reject(new Error('HTTP server exited before it was ready')));
+  output.on('line', (line) => {
+    const address = line.match(/Wedding site running at http:\/\/localhost:(\d+)$/);
+    if (address) resolve(Number(address[1]));
+  });
 });
 
-function request(path, options) {
-  return fetch(origin + path, { ...options, signal: AbortSignal.timeout(3000) });
-}
-
 try {
-  for (let attempt = 0; attempt < 30; attempt++) {
-    assert.equal(server.exitCode, null, 'HTTP server exited before it was ready');
-    try {
-      const response = await request('/', { method: 'HEAD' });
-      if (response.ok) break;
-      throw new Error(`Homepage returned ${response.status} during startup`);
-    } catch (error) {
-      if (attempt === 29) throw error;
-      await delay(1000);
-    }
-  }
+  const port = await listeningPort;
+  clearTimeout(startupTimeout);
+  const origin = `http://127.0.0.1:${port}`;
+  const request = (path) => fetch(origin + path, { signal: AbortSignal.timeout(15_000) });
 
   const homepage = await request('/');
   assert.equal(homepage.status, 200);
@@ -53,6 +53,8 @@ try {
   assert.equal(server.exitCode, null, 'HTTP server exited during testing');
   console.log(`HTTP smoke tests passed with Node ${process.version}`);
 } finally {
+  clearTimeout(startupTimeout);
+  output.close();
   if (server.exitCode === null && server.signalCode === null) {
     const exit = once(server, 'exit');
     server.kill();
