@@ -8,7 +8,7 @@
   "gen:favicons": "node scripts/generate_favicons.mjs"
   },
   "dependencies": {
-  "express": "^5.2.1",
+  "express": "^5.3.0",
   "yaml": "^2.9.0"
   },
   "devDependencies": {
