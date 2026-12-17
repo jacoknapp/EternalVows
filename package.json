@@ -1,7 +1,7 @@
 {
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": ">=20.9.0"
   },
   "scripts": {
   "start": "node server.mjs",
@@ -13,6 +13,6 @@
   },
   "devDependencies": {
     "png-to-ico": "^2.1.8",
-    "sharp": "^0.33.4"
+    "sharp": "^0.35.6"
   }
 }
