@@ -26,7 +26,7 @@ Below are screenshots of the default layout to help visualize the sections and s
 - `.github/workflows/docker.yml` — Optional CI to build/push a container image
 
 ## Quick start (Node)
-Use Node.js 20.9 or newer. An active Node.js LTS release is recommended.
+Use Node.js 22 or newer. An active Node.js LTS release is recommended.
 
 1) Install dependencies
 
@@ -275,7 +275,7 @@ services:
   - Open DevTools → Network to see if image requests 404.
 - Sharp install issues on Windows:
   - Try `npm install` again; Sharp provides prebuilt binaries for most Node versions.
-  - Use Node.js 20.9 or newer and a stable internet connection during install.
+  - Use Node.js 22 or newer and a stable internet connection during install.
 
 ## Privacy notes
 Keep private details out of version control. The provided `config/config.yaml` has placeholders—replace them locally or configure secrets in your deployment environment. JSON is also supported if preferred.
