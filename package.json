@@ -1,7 +1,7 @@
 {
   "type": "module",
   "engines": {
-    "node": ">=20.9.0"
+    "node": ">=22"
   },
   "scripts": {
   "start": "node server.mjs",
