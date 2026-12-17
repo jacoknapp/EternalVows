@@ -10,18 +10,17 @@ permissions:
   packages: write
 
 concurrency:
-  group: images-${{ github.ref }}
+  group: images-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   build-and-push:
-    if: github.server_url != 'https://github.com'
+    if: github.server_url != 'https://github.com' && github.event_name == 'push'
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
       matrix:
-        source: ${{ fromJSON(github.event_name == 'schedule' && '["main","dev"]' || '["event"]') }}
-    steps:
+        source: [event]
+    steps: &build
       - uses: actions/checkout@v4
         with:
           ref: ${{ matrix.source == 'event' && github.sha || matrix.source }}
@@ -169,3 +168,12 @@ jobs:
           for registry in "$REGISTRY" ghcr.io; do
             docker buildx imagetools create -t "$registry/$IMAGE:latest" "$registry/$IMAGE@${DIGEST:?}"
           done
+
+  weekly:
+    if: github.server_url != 'https://github.com' && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [main, dev]
+    steps: *build
