@@ -8,132 +8,53 @@ on:
 permissions:
   contents: read
   packages: write
-env:
-  IMAGE_NAME: ${{ github.repository }}
-  REGISTRY_GHCR: ghcr.io
-  REGISTRY_DOCKER: docker.io
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-push:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install NPM dependencies
-        run: npm install
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Detect supported platforms from Dockerfile base image
-        id: platforms
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Determine the widest set of platforms supported by the base image in Dockerfile
-          BASE_IMAGE=$(awk 'BEGIN{IGNORECASE=1} /^FROM[[:space:]]+/ { print $2; exit }' Dockerfile)
-          : "${BASE_IMAGE:?failed to detect base image from Dockerfile}"
-
-          if ! command -v jq >/dev/null 2>&1; then
-            sudo apt-get update -y
-            sudo apt-get install -y jq > /dev/null
-          fi
-
-          # Use buildx imagetools to fetch the raw manifest and extract linux platforms
-          LIST=$(docker buildx imagetools inspect --raw "$BASE_IMAGE" \
-            | jq -r '[.manifests[]? | select(.platform.os=="linux") |
-                      (.platform.os + "/" + .platform.architecture + (if (.platform.variant // "") != "" then "/" + .platform.variant else "" end))]
-                     | unique | .[]' \
-            | sort -u | paste -sd, - || true)
-
-          # Filter out platforms known to be slow or flaky for Node+npm under QEMU
-          if [ -n "${LIST}" ]; then
-            FILTERED=$(echo "$LIST" | tr ',' '\n' | grep -Ev 'linux/(s390x|ppc64le|riscv64)' | paste -sd, - || true)
-            if [ -n "${FILTERED}" ]; then
-              LIST="$FILTERED"
-            else
-              echo "All detected platforms were filtered; will use fallback."
-              LIST=""
-            fi
-          fi
-
-          if [ -z "${LIST}" ]; then
-            LIST="linux/amd64,linux/arm64,linux/arm/v7"
-            echo "Base image platform detection failed; using fallback: $LIST"
-          else
-            echo "Detected platforms from $BASE_IMAGE: $LIST"
-          fi
-
-          echo "list=$LIST" >> "$GITHUB_OUTPUT"
-
-      - name: Login to git
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ vars.REGISTRY }}
-          username: ${{ secrets.USER }}
-          password: ${{ secrets.PASS }}
-
-      - name: Extract metadata (tags, labels)
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: |
-            ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}
-            ghcr.io/${{ vars.IMAGE_NAME }}
-          tags: |
-            type=sha,prefix=sha-,format=short
-            type=ref,event=tag
-            type=ref,event=branch
-            type=raw,value=latest,enable={{is_default_branch}}
-
-      - name: Login to external GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ secrets.GHCR_USER }}
-          password: ${{ secrets.GHCR_TOKEN }}
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          platforms: ${{ steps.platforms.outputs.list }}
-          labels: ${{ steps.meta.outputs.labels }}
-          tags: ${{ steps.meta.outputs.tags }}
-
-  scheduled-build-and-push:
-    if: github.event_name == 'schedule'
+    if: github.server_url != 'https://github.com'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        branch: [main, dev]
+        source: ${{ fromJSON(github.event_name == 'schedule' && '["main","dev"]' || '["event"]') }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.branch }}
+          ref: ${{ matrix.source == 'event' && github.sha || matrix.source }}
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Identify the checked-out revision and channel
+        id: source
+        env:
+          SOURCE: ${{ matrix.source }}
+        run: |
+          ref="$GITHUB_REF"
+          if [ "$SOURCE" != event ]; then ref="refs/heads/$SOURCE"; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+          cache: npm
 
-      - name: Install NPM dependencies
-        run: npm install
+      - name: Test the application and HTTP routes
+        run: |
+          set -euo pipefail
+          npm ci
+          npm test --if-present
+          node --check server.mjs
+          PORT=5500 node server.mjs &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:5500/ -o index-response.html
+          grep -qi '<html' index-response.html
+          curl -fsS http://127.0.0.1:5500/config/config.json | jq -e 'type == "object"' >/dev/null
+          curl -fsS http://127.0.0.1:5500/api/photos | jq -e '.files | type == "array"' >/dev/null
+          kill -0 "$server"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -196,10 +117,14 @@ jobs:
           images: |
             ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}
             ghcr.io/${{ vars.IMAGE_NAME }}
+          flavor: latest=false
+          labels: |
+            org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
           tags: |
-            type=sha,prefix=sha-,format=short
-            type=raw,value=${{ matrix.branch }}
-            type=raw,value=latest,enable=${{ matrix.branch == github.event.repository.default_branch }}
+            type=raw,value=sha-${{ steps.source.outputs.revision }}
+            type=ref,event=tag
+            type=ref,event=branch,enable=${{ matrix.source == 'event' && github.ref != 'refs/heads/latest' }}
+            type=raw,value=${{ matrix.source }},enable=${{ matrix.source != 'event' }}
 
       - name: Login to external GHCR
         uses: docker/login-action@v3
@@ -208,12 +133,39 @@ jobs:
           username: ${{ secrets.GHCR_USER }}
           password: ${{ secrets.GHCR_TOKEN }}
 
+      - name: Check branch freshness
+        env:
+          REF: ${{ steps.source.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" == refs/heads/* ]]; then
+            current=$(git ls-remote --exit-code origin "$REF" | cut -f1)
+            test "$current" = "$(git rev-parse HEAD)"
+          fi
+
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
+          pull: true
+          no-cache: true
           push: true
           platforms: ${{ steps.platforms.outputs.list }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
+
+      - name: Promote tested main to latest
+        if: steps.source.outputs.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ vars.IMAGE_NAME }}
+          REGISTRY: ${{ vars.REGISTRY }}
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          [[ "$current" == "$(git rev-parse HEAD)" ]] || exit 0
+          for registry in "$REGISTRY" ghcr.io; do
+            docker buildx imagetools create -t "$registry/$IMAGE:latest" "$registry/$IMAGE@${DIGEST:?}"
+          done
