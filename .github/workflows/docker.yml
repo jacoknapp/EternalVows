@@ -58,6 +58,10 @@ jobs:
           grep -qi '<html' index-response.html
           curl -fsS http://127.0.0.1:5500/config/config.json | jq -e 'type == "object"' >/dev/null
           curl -fsS http://127.0.0.1:5500/api/photos | jq -e '.files | type == "array"' >/dev/null
+          for path in /server.mjs /package.json /package-lock.json /node_modules/express/package.json; do
+            status=$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:5500$path")
+            test "$status" = 404
+          done
           kill -0 "$server"
 
       - name: Set up QEMU
