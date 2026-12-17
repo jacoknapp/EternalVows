@@ -178,8 +178,11 @@ app.get('/api/photos', async (_req, res) => {
 });
 
 const port = process.env.PORT || 5500;
-app.listen(port, () => {
-  info(`Wedding site running at http://localhost:${port}`);
+const server = app.listen(port, (error) => {
+  if (error) throw error;
+  const address = server.address();
+  const listeningPort = typeof address === 'string' ? port : address.port;
+  info(`Wedding site running at http://localhost:${listeningPort}`);
   info('Environment', { node: process.versions.node, platform: process.platform, arch: process.arch, logLevel: LOG_LEVEL });
   info('Paths', { ROOT, CONFIG_DIR, PHOTO_DIR, FAVICON_DIR });
 });
